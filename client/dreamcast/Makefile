@@ -357,6 +357,60 @@ $(IP_BIN): $(IP_ELF)
 	$(OBJCOPY) -O binary $< $@
 
 # ============================================================
+# GD resident (dc-gd-resident): kos-tool uploads it with a GD-ROM game
+# and runs it in place of the loader. See docs/dreamcast-gd-games.md.
+# ============================================================
+
+RESDIR := $(BUILDDIR)/resident
+
+# One read moves at most 64 sectors (resident/gd.c), so the receive map
+# needs 128 KB, not all of RAM.
+RES_DEFS := -DKOSLOAD_GD_RESIDENT -DLOADER_NAME=\"dc-gd-resident\" -DMAX_RAM_BYTES=131072
+RES_CFLAGS := $(IP_CFLAGS) $(RES_DEFS)
+
+RES_OBJS := $(addprefix $(RESDIR)/, \
+    boot_entry.o boot.o resident.o gd.o vector.o \
+    net.o commands.o network_syscalls.o \
+    adapter.o rtl8139.o lan_adapter.o w5500.o w5500_spi_dc_scif.o w5500_spi_dc_sci.o \
+    packet.o packet_helpers.o checksum.o \
+    memfuncs.o memcpy.o stdlib_funcs.o scif.o)
+
+RES_LD  := $(RESDIR)/resident.ld
+RES_ELF := $(RESDIR)/dc-gd-resident.elf
+RES_BIN := $(RESDIR)/dc-gd-resident.bin
+
+# Pattern rules: make takes the first whose source exists, so net/net.c
+# wins over common/network/net.c, as in the IP build.
+$(RESDIR)/%.o: resident/%.c $(KOSLOAD_VERSION_MK) | $(RESDIR)
+	$(CC) $(RES_CFLAGS) -c $< -o $@
+$(RESDIR)/%.o: resident/%.S | $(RESDIR)
+	$(CC) $(ASFLAGS) $(RES_DEFS) -c $< -o $@
+$(RESDIR)/%.o: net/%.c $(KOSLOAD_VERSION_MK) | $(RESDIR)
+	$(CC) $(RES_CFLAGS) -c $< -o $@
+$(RESDIR)/%.o: $(CLIENTDIR)/common/network/%.c $(KOSLOAD_VERSION_MK) | $(RESDIR)
+	$(CC) $(RES_CFLAGS) -c $< -o $@
+$(RESDIR)/%.o: $(CLIENTDIR)/common/core/%.c $(KOSLOAD_VERSION_MK) | $(RESDIR)
+	$(CC) $(RES_CFLAGS) -c $< -o $@
+$(RESDIR)/%.o: $(CLIENTDIR)/common/drivers/%.c $(KOSLOAD_VERSION_MK) | $(RESDIR)
+	$(CC) $(RES_CFLAGS) -c $< -o $@
+$(RESDIR)/%.o: serial/%.c $(KOSLOAD_VERSION_MK) | $(RESDIR)
+	$(CC) $(RES_CFLAGS) -c $< -o $@
+$(RESDIR)/%.o: %.c $(KOSLOAD_VERSION_MK) | $(RESDIR)
+	$(CC) $(RES_CFLAGS) -c $< -o $@
+$(RESDIR)/%.o: %.S | $(RESDIR)
+	$(CC) $(ASFLAGS) $(RES_DEFS) -c $< -o $@
+
+# The linker script takes its addresses from <kosload/gd_resident.h>.
+$(RES_LD): resident/resident.ld.S $(ROOT)/include/kosload/gd_resident.h | $(RESDIR)
+	$(CC) -E -P -undef -x c -I$(ROOT)/include $< -o $@
+
+$(RES_ELF): $(RES_OBJS) $(RES_LD)
+	$(CC) $(ARCH_CFLAGS) $(DC_LDFLAGS) -Wl,--no-warn-rwx-segments -T $(RES_LD) $(RES_OBJS) -lgcc -o $@
+
+$(RES_BIN): $(RES_ELF)
+	$(OBJCOPY) -O binary $< $@
+
+# ============================================================
 # minilzo (cross-compiled for SH4)
 # ============================================================
 
@@ -376,7 +430,7 @@ MKISO_LITE := $(HOSTDIR)/mkiso-lite
 DC_EXAMPLES := \
     cdfs-test console-test dc-probe download-test exception-test \
     exception-frame-test exit-test file-test gdb-test maple-test \
-    rainbow-test syscall-test ip-calibrator
+    rainbow-test syscall-test ip-calibrator gd-resident-test
 
 DC_EXAMPLE_ELFS := $(addprefix $(EXBUILD)/,$(addsuffix .elf,$(DC_EXAMPLES)))
 
@@ -404,15 +458,28 @@ $(CDFS_TEST_ISO): $(MKISO_LITE) | $(EXBUILD)
 	    --source-dir $(EXBUILD)/cdfs-test-data --volume-id CDFS_TEST
 	@rm -rf $(EXBUILD)/cdfs-test-data
 
-examples: $(DC_EXAMPLE_ELFS) $(CDFS_TEST_ISO)
+# The disc gd-resident-test reads, and the host tool that writes it
+MAKE_GDI := $(HOSTDIR)/make_gdi
+GD_RESIDENT_TEST_GDI := $(EXBUILD)/gd-resident-test/disc.gdi
+
+$(MAKE_GDI): $(EXDIR)/gd-resident-test/make_gdi.c | $(HOSTDIR)
+	@echo "  HOSTCC  $@"
+	@$(HOSTCC) -std=c11 -O2 -Wall -Wextra -o $@ $<
+
+$(GD_RESIDENT_TEST_GDI): $(MAKE_GDI) | $(EXBUILD)
+	@echo "  GDI     $@"
+	@mkdir -p $(dir $@)
+	@$(MAKE_GDI) $(dir $@)
+
+examples: $(DC_EXAMPLE_ELFS) $(CDFS_TEST_ISO) $(GD_RESIDENT_TEST_GDI)
 
 # ============================================================
 # Phony targets
 # ============================================================
 
-.PHONY: all serial ip examples clean
+.PHONY: all serial ip resident examples clean
 
-all: serial ip examples
+all: serial ip resident examples
 
 serial: $(SERIAL_ELF) $(SERIAL_BIN)
 	@$(SIZE) $(SERIAL_ELF)
@@ -420,8 +487,11 @@ serial: $(SERIAL_ELF) $(SERIAL_BIN)
 ip: $(IP_ELF) $(IP_BIN)
 	@$(SIZE) $(IP_ELF)
 
+resident: $(RES_ELF) $(RES_BIN)
+	@$(SIZE) -A $(RES_ELF) | sed -n '1,8p'
+
 # Directory creation
-$(BUILDDIR) $(COMMONDIR) $(SERIALDIR) $(IPDIR) $(HOSTDIR) $(EXBUILD):
+$(BUILDDIR) $(COMMONDIR) $(SERIALDIR) $(IPDIR) $(RESDIR) $(HOSTDIR) $(EXBUILD):
 	@mkdir -p $@
 
 clean:
@@ -430,4 +500,4 @@ clean:
 
 # Auto-generated header deps (-MMD).  `-include` (leading dash) is silent on
 # missing files, so the first build after `clean` works without any .d files.
--include $(COMMON_OBJS:.o=.d) $(SERIAL_OBJS:.o=.d) $(IP_OBJS:.o=.d)
+-include $(COMMON_OBJS:.o=.d) $(SERIAL_OBJS:.o=.d) $(IP_OBJS:.o=.d) $(RES_OBJS:.o=.d)

@@ -1,0 +1,98 @@
+! client/dreamcast/resident/vector.S - the GD resident's GD-ROM vector
+!
+! 0x8c0000bc holds gdr_gd_vector once the resident runs. Callers pass the
+! function in R7 (0-10) and its arguments in R4-R6, as to the boot ROM.
+! The resident's C expects FPSCR 0x40000 (single precision, SZ 0; its copies
+! flip SZ with fschg), so the vector saves the caller's FPSCR and restores
+! it. It keeps MACH and MACL too, which the Renesas ABI preserves across
+! calls and GCC does not. The header's write goes through the same wrapper.
+
+#define GD_RESIDENT_LD
+#include <kosload/gd_resident.h>
+
+! The header at GD_RESIDENT_LOW: gd_resident_header_t.
+	.section .text.resident_header, "ax"
+	.global _gdr_header
+_gdr_header:
+	.long	GD_RESIDENT_MAGIC
+	.long	GD_RESIDENT_VERSION
+	.long	_gdr_gd_vector
+	.long	_gdr_write
+	.long	_gdr_quit
+
+	.section .text, "ax"
+	.global _gdr_gd_vector
+	.global _gdr_returned
+	.global _gdr_write
+	.global _gdr_quit
+
+_gdr_gd_vector:
+	mov	r7, r0
+	mov	#10, r1
+	cmp/hs	r0, r1		! function <= 10?
+	bf	8f
+	sts.l	pr, @-r15
+	sts.l	mach, @-r15
+	sts.l	macl, @-r15
+	sts.l	fpscr, @-r15
+	mov.l	fpscr_k, r1
+	lds	r1, fpscr
+	mov.l	table_k, r1
+	shll2	r0
+	mov.l	@(r0, r1), r0
+9:	jsr	@r0
+	 nop
+	lds.l	@r15+, fpscr
+	lds.l	@r15+, macl
+	lds.l	@r15+, mach
+	lds.l	@r15+, pr
+	rts
+	 nop
+8:	rts
+	 mov	#-1, r0
+
+! int gdr_write(int fd, const void *buf, unsigned int count): the loader's
+! write syscall, to the host's console.
+_gdr_write:
+	sts.l	pr, @-r15
+	sts.l	mach, @-r15
+	sts.l	macl, @-r15
+	sts.l	fpscr, @-r15
+	mov.l	fpscr_k, r1
+	lds	r1, fpscr
+	mov.l	write_k, r0
+	bra	9b
+	 nop
+
+! The program returned: its result is in R0.
+_gdr_returned:
+	mov	r0, r4
+! void gdr_quit(int code): the header's exit, from the program.
+_gdr_quit:
+	mov.l	fpscr_k, r1
+	lds	r1, fpscr
+	mov.l	exit_k, r1
+	jmp	@r1
+	 nop
+
+	.align 2
+fpscr_k:
+	.long	0x40000
+exit_k:
+	.long	_gdr_exit
+write_k:
+	.long	_gdr_write_c
+table_k:
+	.long	table
+table:
+	.long	_gd_req_cmd		!  0
+	.long	_gd_get_cmd_stat	!  1
+	.long	_gd_exec_server		!  2
+	.long	_gd_init_system		!  3
+	.long	_gd_get_drv_stat	!  4
+	.long	_gd_g1_dma_end		!  5
+	.long	_gd_req_dma_trans	!  6
+	.long	_gd_check_dma_trans	!  7
+	.long	_gd_read_abort		!  8
+	.long	_gd_reset		!  9
+	.long	_gd_change_data_type	! 10

@@ -147,6 +147,7 @@ PS2_IP_BIN := $(ROOT)/client/playstation2/build/ip/ps2-load-ip-image.bin
 WII_IP_BIN := $(ROOT)/client/wii/build/ip/wii-load-ip.bin
 XBOX_IP_BIN := $(ROOT)/client/xbox/build/ip/xbox-load-ip.bin
 PSP_USB_BIN := $(ROOT)/client/psp/build/usb/psp-load-usb.bin
+DC_GDR_BIN := $(ROOT)/client/dreamcast/build/resident/dc-gd-resident.bin
 
 FW_OBJS :=
 FW_DEFS :=
@@ -158,6 +159,10 @@ endif
 ifneq ($(wildcard $(DC_IP_BIN)),)
   FW_OBJS += $(BUILDDIR)/firmware_dc_ip_data.o
   FW_DEFS += -DHAS_FIRMWARE_DC_IP
+endif
+ifneq ($(wildcard $(DC_GDR_BIN)),)
+  FW_OBJS += $(BUILDDIR)/firmware_dc_gd_resident_data.o
+  FW_DEFS += -DHAS_FIRMWARE_DC_GD_RESIDENT
 endif
 ifneq ($(wildcard $(GC_SER_BIN)),)
   FW_OBJS += $(BUILDDIR)/firmware_gc_serial_data.o
@@ -202,6 +207,7 @@ CORE_SRCS := \
     src/config.c \
     src/gdb.c \
     src/cdfs.c \
+    src/gd_resident.c \
     src/syscalls.c \
     src/dedup.c \
     src/firmware_update.c \
@@ -252,6 +258,7 @@ $(BUILDDIR)/main.o: gitrev-stamp
 # FW_OBJS changes and firmware_update.o must be recompiled with the new
 # FW_DEFS to avoid duplicate symbol errors at link time.
 $(BUILDDIR)/firmware_update.o: $(FW_OBJS)
+$(BUILDDIR)/gd_resident.o: $(FW_OBJS)
 
 # KOS_TOOL_DEV_FORCE_REFLASH setting.  Recompile it every build.
 .PHONY: fwupdate-stamp
@@ -273,6 +280,10 @@ $(BUILDDIR)/firmware_dc_serial_data.c: $(DC_SER_BIN) $(BIN2C) | $(BUILDDIR)
 $(BUILDDIR)/firmware_dc_ip_data.c: $(DC_IP_BIN) $(BIN2C) | $(BUILDDIR)
 	@echo "  BIN2C   $<"
 	@$(BIN2C) $< firmware_dc_ip $@
+
+$(BUILDDIR)/firmware_dc_gd_resident_data.c: $(DC_GDR_BIN) $(BIN2C) | $(BUILDDIR)
+	@echo "  BIN2C   $<"
+	@$(BIN2C) $< firmware_dc_gd_resident $@
 
 $(BUILDDIR)/firmware_gc_serial_data.c: $(GC_SER_BIN) $(BIN2C) | $(BUILDDIR)
 	@echo "  BIN2C   $<"
@@ -300,6 +311,18 @@ $(BUILDDIR)/firmware_psp_usb_data.c: $(PSP_USB_BIN) $(BIN2C) | $(BUILDDIR)
 
 $(BUILDDIR)/firmware_%_data.o: $(BUILDDIR)/firmware_%_data.c
 	@$(CC) $(CFLAGS) -c $< -o $@
+
+# ---------- Tests ----------
+
+# `make test CDFS_TEST_GDI=disc.gdi` also checks a GD-ROM dump. The test
+# rewrites its images in $(BUILDDIR)/cdfs_test.tmp each run.
+.PHONY: test
+test: $(BUILDDIR)/cdfs_test
+	@mkdir -p $(BUILDDIR)/cdfs_test.tmp
+	./$(BUILDDIR)/cdfs_test $(BUILDDIR)/cdfs_test.tmp $(if $(CDFS_TEST_GDI),"$(CDFS_TEST_GDI)")
+
+$(BUILDDIR)/cdfs_test: tests/cdfs_test.c src/cdfs.c $(HOST_HEADERS) | $(BUILDDIR)
+	$(CC) $(filter-out -MMD -MP,$(CFLAGS)) tests/cdfs_test.c src/cdfs.c -o $@
 
 clean:
 	rm -rf $(BUILDDIR)

@@ -409,6 +409,30 @@ int rtl_bb_init(void) {
     return 0;
 }
 
+#ifdef KOSLOAD_GD_RESIDENT
+/* A Katana game's syExtChkInit turns the GAPS bridge off (0x5a14a500 at
+ * 0x1418) and masks its interrupt, as it does on any boot. The GD resident
+ * calls this before it uses the network: when the bridge is off, it sets
+ * the adapter up again and waits up to two seconds for the link, since a
+ * request lost meanwhile would never be answered. Returns 1 after a
+ * revival, 0 when the bridge was on, -1 when the init failed. */
+int rtl_bb_revive(void) {
+    const target_ops_t *t;
+    uint64_t start;
+
+    if(g232[0x1418 / 4] & 1)
+        return 0;
+    if(rtl_bb_init() < 0)
+        return -1;
+    rtl_bb_start();
+    t = target_get_ops();
+    start = t->get_ticks();
+    while(!(nic16[RT_MII_BMSR / 2] & RT_MII_LINK) && t->get_ticks() - start <= 2 * t->ticks_per_second)
+        ;
+    return 1;
+}
+#endif
+
 void rtl_bb_start(void) {
     nic32[RT_RXCONFIG / 4] |= RTL_RX_ACCEPT;
 }

@@ -1896,7 +1896,6 @@ static void ser_syscall_rewinddir(kostool_context_t *ctx) {
 static void ser_syscall_cdfs_read(kostool_context_t *ctx) {
     int start = ser_recv_uint(ctx);
     uint32_t num = ser_recv_uint(ctx);
-    start -= 150;
     if(!num || num > MAX_SYSCALL_SIZE / 2048) {
         ser_send_uint(ctx, -1);
         return;
@@ -1911,17 +1910,8 @@ static void ser_syscall_cdfs_read(kostool_context_t *ctx) {
         ser_send_uint(ctx, -1);
         return;
     }
-    memset(buf, 0, bytes);
-    if(ctx->cdfs_fd >= 0) {
-        if(lseek(ctx->cdfs_fd, (off_t)start * 2048, SEEK_SET) != (off_t)-1) {
-            ssize_t rd = read(ctx->cdfs_fd, buf, bytes);
-            if(rd < 0)
-                rd = 0;
-            /* Zero-fill any remainder if short read */
-            if((uint32_t)rd < bytes)
-                memset(buf + rd, 0, bytes - rd);
-        }
-    }
+    /* Sectors the image lacks, or cannot read, go out as zeros. */
+    (void)cdfs_read(ctx, (uint32_t)start, buf, bytes);
     ser_send_data(ctx, buf, bytes);
     free(buf);
 }
@@ -2432,9 +2422,27 @@ static void net_syscall_rewinddir(kostool_context_t *ctx, uint8_t *pkt) {
     net_send_cmd(ctx, NET_CMD_RETVAL, ret, ret, NULL, 0);
 }
 
+/* With KOSTOOL_CDFS_TRACE set, each CDFS request is logged on stderr with
+ * the seconds since the first one, to see how far a program gets. */
+static void cdfs_trace(const char *what, uint32_t a, uint32_t b, uint32_t c) {
+    static int on = -1;
+    static struct timespec t0;
+    struct timespec t;
+
+    if(on < 0) {
+        on = getenv("KOSTOOL_CDFS_TRACE") != NULL;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+    }
+    if(!on)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    fprintf(stderr, "cdfs %8.3f %s 0x%x 0x%08x %u\n",
+            (double)(t.tv_sec - t0.tv_sec) + (double)(t.tv_nsec - t0.tv_nsec) / 1e9, what, a, b, c);
+}
+
 static void net_syscall_cdfs_read(kostool_context_t *ctx, uint8_t *pkt) {
     net_command_3int_t *cmd = (net_command_3int_t *)pkt;
-    int start = ntohl(cmd->value0) - 150;
+    uint32_t start = ntohl(cmd->value0); /* FAD */
     uint32_t addr = ntohl(cmd->value1);
     uint32_t bytes = ntohl(cmd->value2);
     if(!bytes || bytes > MAX_SYSCALL_SIZE) {
@@ -2446,20 +2454,37 @@ static void net_syscall_cdfs_read(kostool_context_t *ctx, uint8_t *pkt) {
         net_send_cmd(ctx, NET_CMD_RETVAL, (uint32_t)-1, (uint32_t)-1, NULL, 0);
         return;
     }
-    memset(buf, 0, bytes);
-    if(ctx->cdfs_fd >= 0) {
-        if(lseek(ctx->cdfs_fd, (off_t)start * 2048, SEEK_SET) != (off_t)-1) {
-            ssize_t rd = read(ctx->cdfs_fd, buf, bytes);
-            if(rd < 0)
-                rd = 0;
-            /* Zero-fill any remainder if short read */
-            if((uint32_t)rd < bytes)
-                memset(buf + rd, 0, bytes - rd);
-        }
-    }
+    cdfs_trace("read", start, addr, bytes);
+    /* Sectors the image lacks, or cannot read, go out as zeros. */
+    (void)cdfs_read(ctx, start, buf, bytes);
     ctx->transport->send_data(ctx, buf, addr, bytes);
     net_send_cmd(ctx, NET_CMD_RETVAL, 0, 0, NULL, 0);
     free(buf);
+}
+
+/* DC24: the table of contents of area value0 (0 single density, 1 high
+ * density), 408 bytes in the BIOS's layout, written to value1. Returns 0, or
+ * -1 with nothing written when the image has no such area. */
+static void net_syscall_cdfs_toc(kostool_context_t *ctx, uint8_t *pkt) {
+    net_command_3int_t *cmd = (net_command_3int_t *)pkt;
+    int area = (int)ntohl(cmd->value0);
+    uint32_t addr = ntohl(cmd->value1);
+    uint32_t toc[CDFS_TOC_WORDS];
+    uint8_t bytes[sizeof(toc)];
+
+    cdfs_trace("toc", (uint32_t)area, addr, 0);
+    if(cdfs_toc(ctx, area, toc)) {
+        net_send_cmd(ctx, NET_CMD_RETVAL, (uint32_t)-1, (uint32_t)-1, NULL, 0);
+        return;
+    }
+    for(int i = 0; i < CDFS_TOC_WORDS; i++) {
+        bytes[i * 4 + 0] = (uint8_t)toc[i];
+        bytes[i * 4 + 1] = (uint8_t)(toc[i] >> 8);
+        bytes[i * 4 + 2] = (uint8_t)(toc[i] >> 16);
+        bytes[i * 4 + 3] = (uint8_t)(toc[i] >> 24);
+    }
+    ctx->transport->send_data(ctx, bytes, addr, sizeof(bytes));
+    net_send_cmd(ctx, NET_CMD_RETVAL, 0, 0, NULL, 0);
 }
 
 static void net_syscall_gdbpacket(kostool_context_t *ctx, uint8_t *pkt) {
@@ -2544,11 +2569,8 @@ static void do_dumbterm(kostool_context_t *ctx) {
 
 static int do_serial_console(kostool_context_t *ctx) {
     ser_link_dead = 0;
-    if(ctx->cdfs_enabled && ctx->iso_filename) {
-        ctx->cdfs_fd = open(ctx->iso_filename, O_RDONLY | O_BINARY);
-        if(ctx->cdfs_fd < 0)
-            perror(ctx->iso_filename);
-    }
+    if(ctx->cdfs_enabled && ctx->iso_filename && !ctx->cdfs_image)
+        (void)cdfs_open(ctx, ctx->iso_filename);
 
     // if (ctx->use_chroot && ctx->chroot_path) {
     //     ctx->fs_ops->chroot(ctx->chroot_path);
@@ -2664,11 +2686,8 @@ static int do_network_console(kostool_context_t *ctx) {
     uint8_t buffer[2048];
     int pkt_len;
 
-    if(ctx->cdfs_enabled && ctx->iso_filename) {
-        ctx->cdfs_fd = open(ctx->iso_filename, O_RDONLY | O_BINARY);
-        if(ctx->cdfs_fd < 0)
-            perror(ctx->iso_filename);
-    }
+    if(ctx->cdfs_enabled && ctx->iso_filename && !ctx->cdfs_image)
+        (void)cdfs_open(ctx, ctx->iso_filename);
 
     while(1) {
         fflush(stdout);
@@ -2691,10 +2710,14 @@ static int do_network_console(kostool_context_t *ctx) {
         if(dedup_extract_seq(buffer, (size_t)pkt_len, &seq)) {
             pkt_len -= (int)NET_SEQ_TRAILER_LEN;
             uint64_t now = ctx->time_ops->time_usec();
+            uint32_t command;
+            memcpy(&command, buffer, 4);
             if(dedup_try_replay(seq, now, ctx->socket_ops, ctx->global_socket)) {
                 /* Replayed cached response set — skip dispatch entirely. */
+                cdfs_trace("pkt-replay", command, seq, (uint32_t)pkt_len);
                 continue;
             }
+            cdfs_trace("pkt", command, seq, (uint32_t)pkt_len);
             /* Superseded duplicate (a late retransmit the guest has
              * already moved past): drop it.  Re-dispatching would advance
              * host-side state — read() would bump the file pointer and its
@@ -2760,6 +2783,8 @@ static int do_network_console(kostool_context_t *ctx) {
             net_syscall_readdir(ctx, buffer, pkt_len);
         else if(!memcmp(buffer, NET_SYSCALL_CDFSREAD, 4))
             net_syscall_cdfs_read(ctx, buffer);
+        else if(!memcmp(buffer, NET_SYSCALL_CDFSTOC, 4))
+            net_syscall_cdfs_toc(ctx, buffer);
         else if(!memcmp(buffer, NET_SYSCALL_GDBPACKET, 4))
             net_syscall_gdbpacket(ctx, buffer);
         else if(!memcmp(buffer, NET_SYSCALL_REWINDDIR, 4))

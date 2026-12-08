@@ -11,6 +11,7 @@ struct platform_serial_ops;
 struct platform_socket_ops;
 struct platform_fs_ops;
 struct platform_time_ops;
+struct cdfs_image;
 
 /* Console identity, derived from the loader's version string. */
 typedef enum {
@@ -78,7 +79,7 @@ typedef struct kostool_context {
 
     /* CDFS state */
     int cdfs_enabled;
-    int cdfs_fd;
+    struct cdfs_image *cdfs_image; /* see cdfs.h */
     const char *iso_filename;
 
     /* Fileserver state */
@@ -88,6 +89,9 @@ typedef struct kostool_context {
 
     /* Command state */
     uint32_t load_address;
+    /* The span the last upload() wrote, lowest to past the highest byte */
+    uint32_t upload_first;
+    uint32_t upload_end;
     uint32_t download_size;
     int console_enabled;
     int quiet_mode;

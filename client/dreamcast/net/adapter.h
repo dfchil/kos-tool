@@ -7,6 +7,9 @@
 /* Dreamcast network adapter drivers. */
 extern adapter_t adapter_la;
 extern adapter_t adapter_bba;
+#ifdef KOSLOAD_GD_RESIDENT
+int rtl_bb_revive(void);
+#endif
 extern adapter_t adapter_w5500;
 
 #endif /* __ADAPTER_H__ */

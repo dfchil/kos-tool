@@ -105,6 +105,7 @@
 #define NET_SYSCALL_REWINDDIR "DC21"
 #define NET_SYSCALL_PROGEXIT  "DC22"
 #define NET_SYSCALL_MKDIR     "DC23"
+#define NET_SYSCALL_CDFSTOC   "DC24" /* TOC of a GD area from the -i image */
 
 /* ===== Loader-side capabilities (kosload -> kos-tool) ===== */
 
@@ -125,6 +126,7 @@
 
 /* ===== Host-side capabilities (kos-tool -> kosload) */
 #define KOSTOOL_CAP_GDB_ACTIVE (1 << 0) /* kos-tool started with -g */
+#define KOSTOOL_CAP_CDFS_TOC   (1 << 1) /* answers NET_SYSCALL_CDFSTOC */
 
 #define KOSLOAD_EXCEPTION_TAG "EXPT" /* Exception frame marker (both serial and network) */
 

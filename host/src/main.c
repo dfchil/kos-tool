@@ -7,6 +7,7 @@
 
 #include <kosload/version.h>
 #include <kosload/protocol.h>
+#include <kostool/gd_resident.h>
 #include <kostool/context.h>
 #include <kostool/transport.h>
 #include <kostool/platform.h>
@@ -235,7 +236,7 @@ static void usage(void) {
     printf("  -q           Quiet mode\n");
     printf("  -c <path>    Disabled (use -m <path> instead)\n");
     printf("  -m <path>    Map /pc/ to <path>\n");
-    printf("  -i <iso>     Enable CDFS redirection with <iso>\n");
+    printf("  -i <image>   Serve the disc <image>: an .iso, or a .gdi for GD-ROM programs\n               (these run under the GD resident: docs/dreamcast-gd-games.md)\n");
     printf("  -g           Start GDB server on port %d\n", NET_GDB_PORT);
     printf("  -e           Alternate 115200/230400 baud\n");
     printf("  -E           Use external clock\n");
@@ -254,7 +255,6 @@ int main(int argc, char *argv[]) {
     kostool_context_t ctx;
     memset(&ctx, 0, sizeof(ctx));
 
-    ctx.cdfs_fd = -1;
     ctx.load_address = DC_DEFAULT_LOAD_ADDR;
     ctx.initial_speed = SERIAL_DEFAULT_SPEED;
     ctx.console_enabled = 1;
@@ -386,6 +386,7 @@ int main(int argc, char *argv[]) {
             if(++i < argc) {
                 ctx.iso_filename = argv[i];
                 ctx.cdfs_enabled = 1;
+                ctx.kostool_capabilities |= KOSTOOL_CAP_CDFS_TOC;
             }
             break;
         case 'g':
@@ -643,7 +644,10 @@ int main(int argc, char *argv[]) {
             diag_phase(&ctx, "GDB relay init", ctx.time_ops->time_usec() - phase_start);
         }
         phase_start = ctx.time_ops->time_usec();
-        ret = execute_command(&ctx, ctx.load_address);
+        if(gd_resident_wanted(&ctx))
+            ret = gd_resident_start(&ctx, ctx.load_address) != 0;
+        else
+            ret = execute_command(&ctx, ctx.load_address);
         diag_phase(&ctx, "execute command", ctx.time_ops->time_usec() - phase_start);
         if(ret == 0)
             ctx.program_executed = 1;
