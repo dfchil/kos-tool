@@ -55,6 +55,20 @@ static void process_broadcast(unsigned char *pkt)  // arp request
     if(arp_header->proto_addr_space != 0x0008)
         return;
 
+#ifdef KOSLOAD_GD_RESIDENT
+    /* The GD resident asks for the host's MAC (resident_arp); take the
+     * answer from the host's IP. */
+    if(arp_header->opcode == 0x0200) /* arp reply */
+    {
+        __attribute__((aligned(4))) unsigned int ip = htonl(tool_ip);
+        if(!memcmp_16bit_eq(arp_header->proto_sender, &ip, 4 / 2)) {
+            memcpy(tool_mac, arp_header->hw_sender, 6);
+            escape_loop = 1;
+        }
+        return;
+    }
+#endif
+
     if(arp_header->opcode == 0x0100) /* arp request */
     {
         if(our_ip == 0) /* return if we don't know our ip */
@@ -175,6 +189,28 @@ static void process_udp(ether_header_t *ether, ip_header_t *ip, udp_header_t *ud
         /*    scif_puts("UDP CHECKSUM BAD\n"); */
         return;
     }
+
+#ifdef KOSLOAD_GD_RESIDENT
+    /* The GD resident only waits for the replies to its own syscalls: the
+     * bulk data of a read (LOADBIN, PARTBIN, DONEBIN) and the RETVAL. */
+    {
+        command_t *command = (command_t *)udp->data;
+        unsigned int pkt_match_id = *(unsigned int *)command->id;
+
+        if(!memcmp_32bit_eq(&pkt_match_id, NET_CMD_PARTBIN, 4 / 4)) {
+            cmd_partbin(command);
+            return;
+        }
+        make_ether(ether->src, bb->mac, (ether_header_t *)pkt_buf);
+        if(!memcmp_32bit_eq(&pkt_match_id, NET_CMD_DONEBIN, 4 / 4))
+            cmd_donebin(ip, udp, command);
+        else if(!memcmp_32bit_eq(&pkt_match_id, NET_CMD_RETVAL, 4 / 4))
+            cmd_retval(ip, udp, command);
+        else if(!memcmp_32bit_eq(&pkt_match_id, NET_CMD_LOADBIN, 4 / 4))
+            cmd_loadbin(ip, udp, command);
+        return;
+    }
+#endif
 
     // Handle receipt of DHCP packets that are directed to this system
     dhcp_pkt_t *udp_pkt_data = (dhcp_pkt_t *)udp->data;

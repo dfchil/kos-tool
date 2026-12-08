@@ -64,7 +64,14 @@ static unsigned int  kos_syscall_save_len = 0;
 static uint64_t kos_syscall_timeout_ticks = 0;
 
 unsigned int kos_syscall_seq = 0;          /* echoed-back seq id of in-flight req */
+#ifdef KOSLOAD_GD_RESIDENT
+/* The GD resident takes over from a loader that counted from 1, and the
+ * host drops a request whose seq id is at or before the last one it served.
+ * Start far past anything the loader can have reached. */
+static unsigned int kos_syscall_next_seq = 0x40000000;
+#else
 static unsigned int kos_syscall_next_seq = 1;
+#endif
 
 /* Retransmit timing (used only for a lossy adapter — today the Wii's
  * internal Wi-Fi).  Per-attempt *idle* timeout: net_bump_syscall_deadline
@@ -208,10 +215,47 @@ void net_bump_syscall_deadline(void) {
  * re-execute a non-idempotent syscall (read, lseek, readdir).  On timeout
  * exhaustion the syscall returns -1 by leaving syscall_retval = -1; we clear
  * loop_deadline_ticks before returning so the next syscall starts clean. */
+#ifdef KOSLOAD_GD_RESIDENT
+/* resident.c: set the adapter up again where the program turned it off. */
+void gdr_net_check(void);
+
+/* How long the GD resident waits for a reply before it sends again. */
+#define GDR_WAIT_SECONDS 2
+
+/* The GD resident's wait. A Katana game turns the BBA off as it starts,
+ * so a request can be lost however reliable the adapter. The resident
+ * waits at most GDR_WAIT_SECONDS (the BBA's loop ends the wait at once
+ * when its link comes back up), sets the adapter up again if it is off,
+ * and sends the same request again: the same seq id, so a host that
+ * already served it replays its reply. It keeps trying, as the program
+ * has no way on without the reply. */
+void kos_syscall_wait_resident(void) {
+    for(;;) {
+        timeout_loop = GDR_WAIT_SECONDS;
+        bb->loop(0);
+        if(timeout_loop != -1) {
+            timeout_loop = 0;
+            return;
+        }
+        timeout_loop = 0;
+        if(!kos_syscall_save_len)
+            return;
+        gdr_net_check();
+        memcpy(pkt_buf, kos_syscall_save_pkt, kos_syscall_save_len);
+        bb->tx(pkt_buf, kos_syscall_save_len);
+    }
+}
+#endif
+
 static void kos_syscall_wait_for_retval(void) {
     const target_ops_t *t;
     uint64_t timeout_ticks;
     int retry;
+
+#ifdef KOSLOAD_GD_RESIDENT
+    kos_syscall_wait_resident();
+    return;
+#endif
 
     /* Reliable transport: wait forever for the RETVAL (see above). */
     if(!bb->lossy) {

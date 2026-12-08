@@ -20,6 +20,11 @@ static int upload_section_cb(const binary_section_t *section, void *user_data) {
     if(ret != 0)
         state->error = 1;
     else {
+        kostool_context_t *ctx = state->ctx;
+        if(!state->sections || section->load_addr < ctx->upload_first)
+            ctx->upload_first = section->load_addr;
+        if(!state->sections || section->load_addr + section->size > ctx->upload_end)
+            ctx->upload_end = section->load_addr + section->size;
         state->total_bytes += section->size;
         state->sections++;
     }
