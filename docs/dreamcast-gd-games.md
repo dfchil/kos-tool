@@ -81,6 +81,8 @@ The resident then:
 6. reads IP.BIN's first sector (FAD 45150) and copies its first 0x400 bytes to 0x8c008000, as the boot ROM does
 7. points 0x8c0000bc at its GD entry, writes the caches back, and jumps to the program much as `go.S` starts one: r15 and VBR at 0x8c00f400, FPSCR 0x40000, and PR set to the resident's exit. Its SR is 0x400000f0, not go.S's 0x500000f0: a KOS program clears SR.BL as it starts, but a Katana game never does, and with BL set no interrupt reaches it
 
+The boot ROM's GD functions use no FPU register, and a game counts on that. The resident's copies do use them: FR0-FR7 of bank 0, under its own FPSCR 0x40000. So its GD entry and its `write` save and restore those eight, with the caller's FPSCR, MACH and MACL. A caller may run with FPSCR.FR set, and bank 0 is then its back bank, where Ninja keeps the current matrix. Without the save, a read left sector data there: SA1's port lost its 3D picture in the first attract demo, because the view matrix took a NaN from it and never recovered.
+
 Like the loader's `dc_execute`, it starts the program with the caches as they are: the loader turns both off (CCR 0x808) before it runs anything, so a program turns them on itself, as KOS and Katana do.
 
 Syscall requests carry seq ids from 0x40000000 up, so the host never drops them as older than the loader's last request.
@@ -124,7 +126,7 @@ With a `.gdi` and `-x`, kos-tool uploads the program, then starts it under the r
 ## Testing
 
 1. Host tests of the image layer (done).
-2. A raw test program run under the resident, `client/examples/gd-resident-test`, with the disc `make_gdi` writes for it (three tracks: data, audio, and data from LBA 45000). Like Shinobi, it calls the GD vector: INIT, drive status, version, both TOC areas, PIO and DMA reads (DMA into dirty cache lines, and unaligned), reads past the disc and of the audio track, the caller's FPSCR, and the refusals. It compares every byte, reports through the resident's `write`, and returns the number of failures, so the loader comes back. It passed every check on the console on 2026-12-08:
+2. A raw test program run under the resident, `client/examples/gd-resident-test`, with the disc `make_gdi` writes for it (three tracks: data, audio, and data from LBA 45000). Like Shinobi, it calls the GD vector: INIT, drive status, version, both TOC areas, PIO and DMA reads (DMA into dirty cache lines, and unaligned), reads past the disc and of the audio track, the caller's FPSCR and FPU registers, and the refusals. It compares every byte, reports through the resident's `write`, and returns the number of failures, so the loader comes back. It passed every check on the console on 2026-12-09 (34 passed, 0 failed):
 
    ```sh
    make -C client/dreamcast resident examples && make -C host

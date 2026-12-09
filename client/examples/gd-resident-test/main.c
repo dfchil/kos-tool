@@ -377,6 +377,79 @@ static void test_fpscr(void) {
     check("a GD call keeps the caller's FPSCR", id > 0 && after == (before | 1));
 }
 
+/* FR0-FR15 from w, then the other bank's from w + 16, and back the same
+ * way. An FMOV.S under FPSCR.SZ 0 moves a word's bits as they are. The
+ * program holds no float, so GCC keeps nothing in these registers, and the
+ * asms name no clobber: one would have GCC put FR12-FR15 back. */
+#define FPU_IN(n) "fmov.s @%0+, fr" #n "\n\t"
+#define FPU_OUT(n) "fmov.s fr" #n ", @%0\n\tadd #4, %0\n\t"
+#define FPU_BANK(op) \
+    op(0) op(1) op(2) op(3) op(4) op(5) op(6) op(7) op(8) op(9) op(10) op(11) op(12) op(13) op(14) op(15)
+
+static void __attribute__((noinline)) fpu_load(const unsigned *w) {
+    __asm__ volatile(FPU_BANK(FPU_IN) "frchg\n\t" FPU_BANK(FPU_IN) "frchg" : "+r"(w) : : "memory");
+}
+
+static void __attribute__((noinline)) fpu_store(unsigned *w) {
+    __asm__ volatile(FPU_BANK(FPU_OUT) "frchg\n\t" FPU_BANK(FPU_OUT) "frchg" : "+r"(w) : : "memory");
+}
+
+#define FPSCR_FR 0x200000
+
+/* The boot ROM's GD functions use no FPU register, so a game counts on all
+ * of them across a call: Ninja keeps its current matrix in the back bank,
+ * and a port may call with FPSCR.FR set, where the back bank is bank 0. The
+ * resident's copies move data through bank 0's FR0-FR7. */
+static void test_fpu_registers(void) {
+    static const char *const names[2] = {
+        "reads keep both banks' FPU registers, FPSCR.FR clear",
+        "reads keep both banks' FPU registers, FPSCR.FR set",
+    };
+    unsigned before[32], after[32];
+    int param[4], stat[4], busy, rising, id, state;
+    unsigned fpscr = get_fpscr();
+
+    for(int fr = 0; fr < 2; fr++) {
+        int bad = -1, done = 1;
+
+        /* quiet and signalling NaNs, infinities and plain values */
+        for(unsigned i = 0; i < 32; i++)
+            before[i] = (i & 1 ? 0xffa00000u : 0x7f800000u) + i * 0x00010203u + (unsigned)fr;
+        set_fpscr(fr ? fpscr | FPSCR_FR : fpscr & ~FPSCR_FR);
+        fpu_load(before);
+
+        param[0] = T3_FAD;
+        param[1] = 70;
+        param[2] = (int)P2(BUF);
+        param[3] = 0;
+        id = req(CMD_PIOREAD, param);
+        state = id > 0 ? wait_for(id, stat, &busy, &rising) : -3;
+        done = done && state == STATE_DONE;
+        param[2] = (int)PHYS(BUF2);
+        id = req(CMD_DMAREAD, param);
+        if(id > 0)
+            drop_lines(BUF2, 70 * SECTOR);
+        state = id > 0 ? wait_for(id, stat, &busy, &rising) : -3;
+        done = done && state == STATE_DONE;
+
+        fpu_store(after);
+        set_fpscr(fpscr);
+        for(int i = 31; i >= 0; i--)
+            if(after[i] != before[i])
+                bad = i;
+        if(bad >= 0) {
+            print("        word ");
+            print_uint((unsigned)bad);
+            print(" of 32 (the front bank's 16, then the back bank's): ");
+            print_hex(before[bad]);
+            print(" came back ");
+            print_hex(after[bad]);
+            print("\n");
+        }
+        check(names[fr], done && bad < 0);
+    }
+}
+
 static void test_refusals(void) {
     int param[4], stat[4], busy, rising, id, other;
 
@@ -413,6 +486,7 @@ int start(void) {
     test_toc();
     test_reads();
     test_fpscr();
+    test_fpu_registers();
     test_bridge_off();
     test_refusals();
     print_uint((unsigned)passed);

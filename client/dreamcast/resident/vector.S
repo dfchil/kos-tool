@@ -40,8 +40,28 @@ _gdr_gd_vector:
 	mov.l	table_k, r1
 	shll2	r0
 	mov.l	@(r0, r1), r0
-9:	jsr	@r0
+! The resident's copies move data through FR0-FR7 of bank 0, which FPSCR
+! 0x40000 selects. A caller that runs with FPSCR.FR set keeps its back bank
+! there (a game's current matrix), and the boot ROM's GD functions leave every
+! FPU register alone. So keep them.
+9:	fmov.s	fr0, @-r15
+	fmov.s	fr1, @-r15
+	fmov.s	fr2, @-r15
+	fmov.s	fr3, @-r15
+	fmov.s	fr4, @-r15
+	fmov.s	fr5, @-r15
+	fmov.s	fr6, @-r15
+	fmov.s	fr7, @-r15
+	jsr	@r0
 	 nop
+	fmov.s	@r15+, fr7
+	fmov.s	@r15+, fr6
+	fmov.s	@r15+, fr5
+	fmov.s	@r15+, fr4
+	fmov.s	@r15+, fr3
+	fmov.s	@r15+, fr2
+	fmov.s	@r15+, fr1
+	fmov.s	@r15+, fr0
 	lds.l	@r15+, fpscr
 	lds.l	@r15+, macl
 	lds.l	@r15+, mach
