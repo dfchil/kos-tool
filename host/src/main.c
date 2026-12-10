@@ -246,7 +246,8 @@ static void usage(void) {
     printf("  -P, --diag   Print performance diagnostics\n");
     printf("  --ready      Exit successfully only when a Dreamcast loader is idle\n");
     printf("  -w           Sync console RTC to host time\n");
-    printf("  --scrambled  Descramble a raw Dreamcast binary (automatic for 1st_read.bin, case-insensitive)\n");
+    printf("  --scrambled  Descramble a raw Dreamcast binary (automatic for 1st_read.bin, case-insensitive,\n"
+           "               but not with a .gdi: a GD-ROM's 1ST_READ.BIN isn't scrambled)\n");
     printf("  -U <file>    Update firmware from external file\n");
     printf("  -h           Show this help\n\n");
 }

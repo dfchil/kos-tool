@@ -10,6 +10,8 @@ Run a Katana/Shinobi game's `1ST_READ.BIN` over the network, with its disc serve
 kos-tool -t <ip> -a 0x8c010000 -x 1ST_READ.BIN -i disc.gdi
 ```
 
+A GD-ROM's `1ST_READ.BIN` isn't scrambled, as a MIL-CD's is, so with a `.gdi` kos-tool sends it as it is, though its name is `1ST_READ.BIN`. `--scrambled` still descrambles it where asked.
+
 The first target is the Sonic Adventure 2 GCC port (dfchil/sonic-adventure-2).
 
 ## What the game needs from the GD syscalls

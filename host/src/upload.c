@@ -8,6 +8,7 @@
 #include <kostool/transport.h>
 #include <kostool/platform.h>
 #include <kostool/binary.h>
+#include <kostool/gd_resident.h>
 
 struct upload_state {
     kostool_context_t *ctx;
@@ -85,7 +86,11 @@ uint32_t upload(kostool_context_t *ctx, const char *filename, uint32_t address) 
 
     printf("Upload <%s>\n", filename);
 
-    struct upload_state state = { .ctx = ctx, .filename_scrambled = is_scrambled_filename(filename) };
+    /* A GD-ROM's 1ST_READ.BIN is never scrambled: only a MIL-CD's is. So a
+     * program run under the GD resident, from a .gdi, keeps its bytes unless
+     * --scrambled asks otherwise. */
+    struct upload_state state = { .ctx = ctx,
+                                  .filename_scrambled = is_scrambled_filename(filename) && !gd_resident_wanted(ctx) };
 
     uint64_t start = ctx->time_ops->time_usec();
 
