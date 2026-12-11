@@ -40,12 +40,29 @@ boot_main_k:
 ! which a KOS program clears as it starts, but a Katana game never touches
 ! BL. set_imask changes only IMASK, so with BL set no interrupt would ever
 ! come. So the program starts as a game does from its disc: privileged, in
-! register bank 0, with BL clear and every interrupt masked.
+! register bank 1, with BL clear and every interrupt masked.
+!
+! A game counts on bank 1: SR.RB is set at reset, and a game shows that the
+! boot ROM leaves it so. SA1's near clippers clear SR.RB as they start and
+! set it as they end, whatever it was. Started in bank 0, the game came out
+! of its first clipped model in bank 1, with R0-R7 that were not its own,
+! and stopped there.
+!
+! R0-R7 change bank at the LDC, so the entry crosses it in R8, and both
+! banks' R0-R7 are cleared.
 _gdr_go:
 	mov.l	go_stack_k, r15
 	lds	r5, pr
+	mov	r4, r8
+	mov	#0, r1
+	mov	r1, r2
+	mov	r1, r3
+	mov	r1, r4
+	mov	r1, r5
+	mov	r1, r6
+	mov	r1, r7
 	mov.l	go_sr_k, r0
-	ldc	r0, sr
+	ldc	r0, sr		! bank 0's R0 keeps this SR value
 	mov.l	go_vbr_k, r0
 	ldc	r0, vbr
 	mov.l	go_fpscr_k, r0
@@ -54,24 +71,24 @@ _gdr_go:
 	mov	r0, r1
 	mov	r0, r2
 	mov	r0, r3
+	mov	r0, r4
 	mov	r0, r5
 	mov	r0, r6
 	mov	r0, r7
-	mov	r0, r8
 	mov	r0, r9
 	mov	r0, r10
 	mov	r0, r11
 	mov	r0, r12
 	mov	r0, r13
 	mov	r0, r14
-	jmp	@r4
-	 mov	r0, r4
+	jmp	@r8
+	 mov	r0, r8
 
 	.align 2
 go_stack_k:
 	.long	GD_RESIDENT_STACK
 go_sr_k:
-	.long	0x400000f0		! MD, IMASK 15
+	.long	0x600000f0		! MD, RB, IMASK 15
 go_vbr_k:
 	.long	GD_RESIDENT_STACK
 go_fpscr_k:

@@ -79,7 +79,9 @@ The resident then:
 4. takes the console and host IPs and ports from the info block, and checksums the save area and the boot part
 5. starts the adapter again, and finds the host's MAC by ARP (the host must be on the console's subnet)
 6. reads IP.BIN's first sector (FAD 45150) and copies its first 0x400 bytes to 0x8c008000, as the boot ROM does
-7. points 0x8c0000bc at its GD entry, writes the caches back, and jumps to the program much as `go.S` starts one: r15 and VBR at 0x8c00f400, FPSCR 0x40000, and PR set to the resident's exit. Its SR is 0x400000f0, not go.S's 0x500000f0: a KOS program clears SR.BL as it starts, but a Katana game never does, and with BL set no interrupt reaches it
+7. points 0x8c0000bc at its GD entry, writes the caches back, and jumps to the program much as `go.S` starts one: r15 and VBR at 0x8c00f400, FPSCR 0x40000, and PR set to the resident's exit. Its SR is 0x600000f0, not go.S's 0x500000f0: a KOS program clears SR.BL as it starts, but a Katana game never does, and with BL set no interrupt reaches it. SR.RB is set, so the game runs in register bank 1
+
+A game counts on bank 1. SR.RB is set at reset, and a game shows that the boot ROM leaves it so: SA1's near clippers clear SR.RB as they start and set it as they end, whatever it was. Started in bank 0, the original SA1 came out of its first clipped model in bank 1, with R0-R7 that were not its own, and stopped in its first attract event.
 
 The boot ROM's GD functions use no FPU register, and a game counts on that. The resident's copies do use them: FR0-FR7 of bank 0, under its own FPSCR 0x40000. So its GD entry and its `write` save and restore those eight, with the caller's FPSCR, MACH and MACL. A caller may run with FPSCR.FR set, and bank 0 is then its back bank, where Ninja keeps the current matrix. Without the save, a read left sector data there: SA1's port lost its 3D picture in the first attract demo, because the view matrix took a NaN from it and never recovered.
 
