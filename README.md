@@ -148,6 +148,7 @@ firmware, and it is what the port is developed and tested against.
 * Load `elf`, `srec`, and `bin` files (serial transfers are LZO-compressed)
 * PC I/O — read/write files on the host from the console (KOS `/pc/` filesystem)
 * Dreamcast CDFS redirection — redirect GD-ROM reads to an ISO image on the host
+* Dreamcast GD-ROM games — run a game's `1ST_READ.BIN` with its disc served from a GDI image on the host
 * GDB remote debugging via GDB-over-dcload
 * Exception handler with full register dump
 * DHCP/network discovery (`-t dhcp`)
@@ -344,7 +345,7 @@ Options:
   -q           Quiet mode
   -c <path>    Disabled (use -m <path> instead)
   -m <path>    Map /pc/ to <path>
-  -i <iso>     Enable CDFS redirection with <iso>
+  -i <image>   Serve the disc <image>: an .iso, or a .gdi for GD-ROM programs
   -g           Start GDB server on port 2159
   -e           Alternate 115200/230400 baud
   -E           Use external clock
@@ -429,6 +430,65 @@ kos-tool -t dhcp --diag -x program.elf
 kos-tool -t /dev/ttyUSB0 -g -x program.elf
 # Then in another terminal: sh-elf-gdb -ex "target remote :2159" program.elf
 ```
+
+## Running a GD-ROM Game from a GDI
+
+kos-tool can run a Katana or Shinobi game's `1ST_READ.BIN` over dc-load-ip and
+serve its disc from a `.gdi` image on the host:
+
+```bash
+kos-tool -t <ip> -a 0x8c010000 -x 1ST_READ.BIN -i disc.gdi
+```
+
+* `-t <ip>`: the Dreamcast running dc-load-ip.
+* `-a 0x8c010000`: the address the game is loaded and started at.
+* `-x 1ST_READ.BIN`: the game's main program, a raw binary.
+* `-i disc.gdi`: the disc image. A `.gdi` makes kos-tool start the program
+  under the GD resident (below). An `.iso` works as before, without it.
+
+### The GD resident
+
+A game reads its disc through the boot ROM's GD-ROM functions, not through KOS,
+and it overwrites the loader's memory once it runs. So kos-tool uploads a small
+second program with the game: the **GD resident**. It is built from the
+loader's own sources and stays in memory the game leaves free
+(0x8c004000-0x8c008000 and 0x8c008400-0x8c00c000). It takes over the boot
+ROM's GD-ROM entry point (0x8c0000bc), so each disc read the game makes becomes
+a request over the network, and the host answers it with sectors from the
+image. Then it starts the game the way the boot ROM would.
+
+### Before You Start
+
+1. Build the resident before the host tool, because kos-tool carries the
+   resident inside it:
+   ```bash
+   make -C client/dreamcast resident
+   make -C host
+   ```
+   To try another resident without rebuilding, set
+   `KOSTOOL_GD_RESIDENT=<path/to/dc-gd-resident.bin>`.
+2. Use the `1ST_READ.BIN` from the same GDI. Extract it from the disc image
+   rather than taking it from a build folder: a game's overlays are linked
+   against the main program they were built with, so a different
+   `1ST_READ.BIN` crashes in the first overlay it loads.
+3. Put the host and the console on the same subnet. The resident finds the
+   host's MAC address by ARP.
+4. Check that the loader is idle: `kos-tool --ready -t <ip>`.
+
+### What to Expect
+
+* The program must fit between 0x8c00f400 and 0x8cfe0000.
+* A game never returns to the loader: its run ends when you restart the
+  console. A test program that returns gets the loader back.
+
+### Debugging
+
+* `KOSTOOL_GD_TRACE=1`: the resident reports each GD request, the end of each
+  read, and each network-adapter restart on the host's console.
+* `KOSTOOL_CDFS_TRACE=1`: the host logs each image request with its time, and
+  each network packet with its command and sequence number.
+
+For the details of how the resident works, see `docs/dreamcast-gd-games.md`.
 
 ## On-Screen Display
 
