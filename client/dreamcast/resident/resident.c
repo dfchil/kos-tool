@@ -3,9 +3,11 @@
  * gdr_main takes over from the boot part: it starts the adapter the loader
  * used, with the loader's addresses, finds the host's MAC, puts IP.BIN's
  * header where the boot ROM would, points the GD-ROM vector at the
- * resident, and starts the program. gdr_exit ends it: it tells the host,
- * and gives the loader back where the boot part saved it and the copy is
- * whole.
+ * resident, and starts the program. gdr_exit ends it: it quiets the
+ * hardware the program used, tells the host, and gives the loader back
+ * where the boot part saved it. A game overwrites that copy and the boot
+ * part, so the resident also keeps both in a file with the host, and reads
+ * them back when they no longer checksum.
  *
  * The rest stands in for the loader's display, DHCP and target services,
  * which the shared network code calls.
@@ -23,7 +25,10 @@
 #include "resident.h"
 
 #define P2(a) ((a) + 0x20000000)
+#define REG(a) (*(volatile uint32_t *)(a))
 #define GD_VECTOR (*(volatile uint32_t *)0x8c0000bc)
+#define LOADER_BYTES (GD_RESIDENT_LOADER_END - GD_RESIDENT_LOADER)
+#define SAVE_CHUNK 512 /* what a write carries in its own packet */
 #define ARP_TRIES 8
 #define MIN_FRAME 60
 
@@ -36,6 +41,10 @@ extern adapter_t adapter_bba;
 int rtl_bb_revive(void);
 void kos_syscall_wait_resident(void);
 int write(int fd, const void *buf, unsigned int count);
+int read(int fd, void *buf, unsigned int count);
+int open(const char *pathname, int flags, int mode);
+int close(int fd);
+int unlink(const char *pathname);
 void progexit(int ret_code);
 
 int gdr_tracing;
@@ -44,6 +53,8 @@ static uint32_t boot_bytes;
 static uint32_t boot_sum;
 static uint32_t save_sum;
 static int net_up;
+static int started;    /* the program ran: its hardware needs quieting */
+static int host_saved; /* the host holds the boot part and the loader */
 
 static uint32_t checksum_words(uint32_t start, uint32_t bytes) {
     const volatile uint32_t *p = (const volatile uint32_t *)P2(start);
@@ -77,7 +88,12 @@ static int host_call(const char *id, uint32_t v0, uint32_t v1, uint32_t v2) {
 }
 
 int gdr_host_read(uint32_t fad, void *dest, uint32_t bytes) {
-    return host_call(NET_SYSCALL_CDFSREAD, fad, (uint32_t)dest, bytes);
+    int ret = host_call(NET_SYSCALL_CDFSREAD, fad, (uint32_t)dest, bytes);
+
+    /* The host wants the run over: the program ends inside this read. */
+    if(ret == GD_RESIDENT_QUIT)
+        gdr_exit(0);
+    return ret;
 }
 
 int gdr_host_toc(uint32_t area, void *dest) {
@@ -154,6 +170,103 @@ int gdr_write_c(int fd, const void *buf, unsigned int count) {
     return write(fd, buf, count);
 }
 
+/* ===== The loader's image and the boot part, kept with the host ===== */
+
+static int host_put(int fd, uint32_t from, uint32_t bytes) {
+    while(bytes) {
+        uint32_t n = bytes < SAVE_CHUNK ? bytes : SAVE_CHUNK;
+
+        gdr_net_check();
+        if(write(fd, (const void *)P2(from), n) != (int)n)
+            return -1;
+        from += n;
+        bytes -= n;
+    }
+    return 0;
+}
+
+/* Write both to GD_RESIDENT_SAVE_FILE, in pieces a write carries in its own
+ * packet. Without the file the exit still works for a program that leaves
+ * the top of memory alone. */
+static void save_to_host(void) {
+    int fd;
+
+    gdr_net_check();
+    fd = open(GD_RESIDENT_SAVE_FILE, KOS_O_WRONLY | KOS_O_CREAT | KOS_O_TRUNC, 0644);
+    if(fd < 0)
+        return;
+    host_saved = host_put(fd, GD_RESIDENT_STAGE, boot_bytes) == 0 &&
+                 host_put(fd, GD_RESIDENT_SAVE, LOADER_BYTES) == 0;
+    gdr_net_check();
+    close(fd);
+}
+
+/* Read both back through P2. The program may have left dirty cache lines
+ * for these addresses, which must not be written over the data later: drop
+ * them first. */
+static void read_from_host(void) {
+    int fd;
+
+    gdr_cache_drop(GD_RESIDENT_STAGE, GD_RESIDENT_STAGE + boot_bytes);
+    gdr_cache_drop(GD_RESIDENT_SAVE, GD_RESIDENT_SAVE + LOADER_BYTES);
+    gdr_net_check();
+    fd = open(GD_RESIDENT_SAVE_FILE, 0, 0);
+    if(fd < 0)
+        return;
+    gdr_net_check();
+    read(fd, (void *)P2(GD_RESIDENT_STAGE), boot_bytes);
+    gdr_net_check();
+    read(fd, (void *)P2(GD_RESIDENT_SAVE), LOADER_BYTES);
+    gdr_net_check();
+    close(fd);
+}
+
+static int saved_whole(void) {
+    return checksum_words(GD_RESIDENT_SAVE, LOADER_BYTES) == save_sum &&
+           checksum_words(GD_RESIDENT_STAGE, boot_bytes) == boot_sum;
+}
+
+/* ===== The hardware a program leaves running ===== */
+
+/* Wait for room in the G2 bus's FIFO, as KOS does before a write to the
+ * AICA. */
+static void g2_fifo_wait(void) {
+    for(int i = 0; i < 0x1800; i++)
+        if(!(REG(0xa05f688c) & 0x11))
+            break;
+}
+
+/* A program that returns has shut its hardware down. One the resident ends
+ * from inside a disc read has not: the loader would start with the game's
+ * interrupts and DMA armed, and its sound playing on. So mask every Holly
+ * interrupt, stop the DMA channels, hold the AICA's CPU in reset with every
+ * channel keyed off, and reset the PVR, as KOS does when it shuts down. */
+static void quiet_hardware(void) {
+    for(uint32_t a = 0xa05f6910; a <= 0xa05f6930; a += 0x10) {
+        REG(a) = 0;
+        REG(a + 4) = 0;
+        REG(a + 8) = 0;
+    }
+    for(uint32_t n = 0; n < 4; n++) {
+        REG(0xa05f7814 + n * 0x20) = 0; /* G2 DMA n: off */
+        REG(0xa05f7818 + n * 0x20) = 0;
+    }
+    REG(0xa05f6c14) = 0;  /* Maple DMA: off */
+    REG(0xffa0002c) &= ~1u; /* the SH-4's channel 2, the PVR's: off */
+
+    g2_fifo_wait();
+    REG(0xa0702c00) |= 1; /* the AICA's CPU: in reset */
+    for(uint32_t ch = 0; ch < 64; ch++) {
+        g2_fifo_wait();
+        REG(0xa0700000 + ch * 0x80) = 0x8000;        /* key off */
+        g2_fifo_wait();
+        REG(0xa0700000 + ch * 0x80 + 0x14) = 0x1f;   /* released at once */
+    }
+
+    REG(0xa05f8008) = 0xffffffff; /* the PVR: reset, then released */
+    REG(0xa05f8008) = 0;
+}
+
 void gdr_main(const gdr_link_t *link) {
     uint32_t entry = link->entry;
 
@@ -176,6 +289,8 @@ void gdr_main(const gdr_link_t *link) {
     if(resolve_host() < 0)
         gdr_exit(GD_RESIDENT_ERR_HOST);
     net_up = 1;
+    if(flags & GD_RESIDENT_F_RETURN)
+        save_to_host();
 
     /* IP.BIN's first sector, through P2, then its head where the boot ROM
      * puts it: the header with the app-root record, and the network
@@ -188,17 +303,33 @@ void gdr_main(const gdr_link_t *link) {
     gdr_cache_sync((uint32_t)&GD_VECTOR, (uint32_t)&GD_VECTOR + 4);
 
     gdr_trace("start", entry, GD_VECTOR, 0);
+    started = 1;
     gdr_go(entry, gdr_returned);
 }
 
-void gdr_exit(int code) {
-    __asm__ volatile("stc sr, r0\n\tor #0xf0, r0\n\tldc r0, sr" ::: "r0");
+/* gdr_exit (vector.S) comes here with interrupts masked, on the exit stack.
+ * The loader comes back where its copy and the boot part, which holds
+ * gdr_restore, checksum as at the start: as the program left them, or as
+ * read back from the host. gdr_restore is entered through P2, so no
+ * instruction cache line of the staging area takes part. */
+void gdr_exit_c(int code) {
+    int back = 0;
+
+    if(started)
+        quiet_hardware();
+    if(flags & GD_RESIDENT_F_RETURN) {
+        if(host_saved && !saved_whole())
+            read_from_host();
+        back = saved_whole();
+    }
+    if(host_saved) {
+        gdr_net_check();
+        unlink(GD_RESIDENT_SAVE_FILE);
+    }
     if(net_up)
         progexit(code);
-    if((flags & GD_RESIDENT_F_RETURN) &&
-       checksum_words(GD_RESIDENT_SAVE, GD_RESIDENT_LOADER_END - GD_RESIDENT_LOADER) == save_sum &&
-       checksum_words(GD_RESIDENT_STAGE, boot_bytes) == boot_sum)
-        gdr_restore();
+    if(back)
+        ((void (*)(void))P2((uint32_t)gdr_restore))();
     for(;;)
         ;
 }

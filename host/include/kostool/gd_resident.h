@@ -21,4 +21,9 @@ int gd_resident_wanted(const kostool_context_t *ctx);
  * -1 after printing why. */
 int gd_resident_start(kostool_context_t *ctx, uint32_t entry);
 
+/* True once kos-tool got SIGINT or SIGTERM while a program runs under the
+ * resident: the program's next disc read is then answered with
+ * GD_RESIDENT_QUIT, which ends it and gives the loader back. */
+int gd_resident_quit_wanted(void);
+
 #endif /* KOSTOOL_GD_RESIDENT_H */

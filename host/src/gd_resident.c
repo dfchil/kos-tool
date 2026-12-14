@@ -12,6 +12,7 @@
  */
 
 #include <ctype.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,26 @@ static const uint32_t firmware_dc_gd_resident_size = 0;
 #endif
 
 #define PHYSICAL(a) ((a) & 0x1fffffffu)
+
+/* Set by the first SIGINT or SIGTERM once a program runs under the resident:
+ * the console loop then answers the program's next disc read with
+ * GD_RESIDENT_QUIT, and the resident ends the program and gives the loader
+ * back. A second signal ends kos-tool as it always did, for a program that
+ * reads nothing more. */
+static volatile sig_atomic_t quit_wanted;
+
+static void on_quit_signal(int sig) {
+    if(quit_wanted) {
+        signal(sig, SIG_DFL);
+        raise(sig);
+        return;
+    }
+    quit_wanted = 1;
+}
+
+int gd_resident_quit_wanted(void) {
+    return quit_wanted != 0;
+}
 
 int gd_resident_wanted(const kostool_context_t *ctx) {
     const char *path = ctx->iso_filename;
@@ -128,5 +149,9 @@ int gd_resident_start(kostool_context_t *ctx, uint32_t entry) {
     }
     /* The resident serves the GD-ROM vector itself, so the loader's own
      * redirection stays off. */
-    return ctx->transport->execute(ctx, GD_RESIDENT_STAGE, 1, 0) != 0 ? -1 : 0;
+    if(ctx->transport->execute(ctx, GD_RESIDENT_STAGE, 1, 0) != 0)
+        return -1;
+    signal(SIGINT, on_quit_signal);
+    signal(SIGTERM, on_quit_signal);
+    return 0;
 }

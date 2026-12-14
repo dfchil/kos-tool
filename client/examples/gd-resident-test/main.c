@@ -9,8 +9,16 @@
  *
  *   kos-tool -t <ip> -x gd-resident-test.elf -i <build>/gd-resident-test/disc.gdi
  *
- * Expected output ends with "N passed, 0 failed", and the program's exit
- * code is 0.
+ * Expected output has "N passed, 0 failed", and the program's exit code is
+ * 0.
+ *
+ * After its checks it ends as a game ends. It writes over the top of
+ * memory, where the resident's boot part and the loader's saved image lie,
+ * and then reads the disc for some 20 seconds. Left alone it returns, and
+ * the resident has to read both back from the host to give the loader
+ * back. A SIGINT or SIGTERM to kos-tool during the reads ends it from
+ * inside a read instead ("GD resident: ending the program"), as it ends a
+ * game. Either way the loader must answer afterwards.
  */
 
 #if defined(__sh__) || defined(__SH4_SINGLE__)
@@ -470,6 +478,36 @@ static void test_refusals(void) {
     check("after the abort a request is taken", id > 0 && wait_for(id, stat, &busy, &rising) == STATE_DONE);
 }
 
+/* ===== Ending as a game does ===== */
+
+#define TOP_OF_MEMORY ((unsigned char *)0x8cfe0000) /* GD_RESIDENT_STAGE */
+#define TOP_BYTES 0x1b400 /* through the save area's end */
+#define END_READS 600
+
+/* A game takes the top of memory for itself. Write over it through the
+ * cache, which leaves dirty lines the exit must not let land on what it
+ * reads back. Then keep the drive busy: each read is a chance for the host
+ * to end the program. */
+static void end_as_a_game(void) {
+    int param[4], stat[4], busy, rising;
+
+    fill(TOP_OF_MEMORY, TOP_BYTES, 0x5a);
+    print("the top of memory is overwritten; reading until the host ends the run\n");
+    for(int i = 0; i < END_READS; i++) {
+        param[0] = T3_FAD + (i % 8) * 64;
+        param[1] = 64;
+        param[2] = (int)PHYS(BUF);
+        param[3] = 0;
+        int id = req(CMD_DMAREAD, param);
+        if(id <= 0 || wait_for(id, stat, &busy, &rising) != STATE_DONE) {
+            print("a read failed while waiting for the end\n");
+            failed++;
+            return;
+        }
+    }
+    print("the host did not end the run: returning\n");
+}
+
 int start(void) __attribute__((section(".text.start")));
 int start(void) {
     if(RESIDENT->magic != RESIDENT_MAGIC)
@@ -493,6 +531,7 @@ int start(void) {
     print(" passed, ");
     print_uint((unsigned)failed);
     print(" failed\n");
+    end_as_a_game();
     return failed;
 }
 

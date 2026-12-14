@@ -48,6 +48,20 @@
 /* The stack a program starts with, as the loader and the boot ROM give it. */
 #define GD_RESIDENT_STACK      0x8c00f400
 
+/* The stack the resident ends a program on: in the middle of the memory the
+ * program had, clear of the resident, the staging area and the save area,
+ * which the exit may fill again from the host. */
+#define GD_RESIDENT_EXIT_STACK 0x8c800000
+
+/* The host file, in the directory its file syscalls open in, where the
+ * resident keeps its boot part and the loader's image while the program
+ * runs. A game overwrites both in memory; the exit reads them back. */
+#define GD_RESIDENT_SAVE_FILE  "gd-resident.save"
+
+/* What the host answers a disc read with when it wants the run over (kos-tool
+ * got SIGINT or SIGTERM): the resident ends the program as if it returned 0. */
+#define GD_RESIDENT_QUIT       0x51554954 /* "QUIT" */
+
 /* The parameter block, 4 bytes into the image, after a branch over it. The
  * host fills it in. */
 #define GD_RESIDENT_PARAMS_MAGIC  0x50445247 /* "GRDP" */

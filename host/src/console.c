@@ -44,6 +44,8 @@ static inline int link(const char *oldpath, const char *newpath) {
 #include <kostool/gdb.h>
 #include <kostool/cdfs.h>
 #include <kostool/dedup.h>
+#include <kosload/gd_resident.h>
+#include <kostool/gd_resident.h>
 #include "minilzo.h"
 
 #define MAX_PATH_LEN                4096
@@ -2441,6 +2443,17 @@ static void net_syscall_cdfs_read(kostool_context_t *ctx, uint8_t *pkt) {
     uint32_t start = ntohl(cmd->value0); /* FAD */
     uint32_t addr = ntohl(cmd->value1);
     uint32_t bytes = ntohl(cmd->value2);
+    if(gd_resident_quit_wanted()) {
+        /* The run is to end: the GD resident takes this answer for its
+         * exit, and sends PROGEXIT once the loader's image is back. */
+        static int said;
+        if(!said) {
+            said = 1;
+            printf("GD resident: ending the program\n");
+        }
+        net_send_cmd(ctx, NET_CMD_RETVAL, GD_RESIDENT_QUIT, GD_RESIDENT_QUIT, NULL, 0);
+        return;
+    }
     if(!bytes || bytes > MAX_SYSCALL_SIZE) {
         net_send_cmd(ctx, NET_CMD_RETVAL, (uint32_t)-1, (uint32_t)-1, NULL, 0);
         return;

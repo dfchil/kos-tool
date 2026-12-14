@@ -25,6 +25,8 @@ _gdr_header:
 	.global _gdr_returned
 	.global _gdr_write
 	.global _gdr_quit
+	.global _gdr_exit
+	.global _gdr_cache_drop
 
 _gdr_gd_vector:
 	mov	r7, r0
@@ -91,15 +93,40 @@ _gdr_returned:
 _gdr_quit:
 	mov.l	fpscr_k, r1
 	lds	r1, fpscr
+! void gdr_exit(int code): the resident's own exit, from its C too. Nothing
+! returns from here, so it leaves the caller's stack, which may be a game's
+! own anywhere in memory, for one the exit can count on: no interrupt, and
+! clear of the areas the exit fills again from the host.
+_gdr_exit:
+	stc	sr, r0
+	or	#0xf0, r0
+	ldc	r0, sr
+	mov.l	exit_stack_k, r15
 	mov.l	exit_k, r1
 	jmp	@r1
+	 nop
+
+! void gdr_cache_drop(uint32_t start, uint32_t end)
+! Invalidate the operand cache's lines for [start, end) without writing
+! them back: what the program left there must not land on data put in
+! memory through P2 afterwards.
+_gdr_cache_drop:
+	mov	#-32, r0
+	and	r0, r4
+7:	ocbi	@r4
+	add	#32, r4
+	cmp/hs	r5, r4
+	bf	7b
+	rts
 	 nop
 
 	.align 2
 fpscr_k:
 	.long	0x40000
 exit_k:
-	.long	_gdr_exit
+	.long	_gdr_exit_c
+exit_stack_k:
+	.long	GD_RESIDENT_EXIT_STACK
 write_k:
 	.long	_gdr_write_c
 table_k:

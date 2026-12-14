@@ -478,8 +478,15 @@ image. Then it starts the game the way the boot ROM would.
 ### What to Expect
 
 * The program must fit between 0x8c00f400 and 0x8cfe0000.
-* A game never returns to the loader: its run ends when you restart the
-  console. A test program that returns gets the loader back.
+* A game never returns to the loader by itself. To end its run, send
+  kos-tool a SIGINT (Ctrl-C) or SIGTERM: the game ends in its next disc
+  read, kos-tool prints `Program returned 0`, and the loader is back, with
+  no restart of the console. A second signal ends kos-tool at once, for a
+  game that reads nothing more; then restart the console.
+* While a program runs, kos-tool keeps the file `gd-resident.save` (47 KB)
+  in its working directory. It holds what the game overwrites of the
+  loader, and goes away when the program ends.
+* A test program that returns gets the loader back, as before.
 
 ### Debugging
 

@@ -99,11 +99,27 @@ Inside a GD call the resident uses the network, also from Shinobi's vertical-bla
 
 ### Exit
 
-When the program returns, the resident:
-- sends PROGEXIT (DC22) with its return code
-- if the save area and the boot part still checksum as at the start, copies the loader back and jumps to its entry, which restarts the loader as when any program returns
+A program ends when it returns, or when the host ends it. On its first SIGINT or SIGTERM, kos-tool answers the program's next disc read with `GD_RESIDENT_QUIT`, and the resident ends the program from inside that read, as if it had returned 0. A second signal ends kos-tool as it always did, for a program that reads nothing more.
 
-A test program therefore gives the console back. A game overwrites the save area and never returns; its run ends with a restart of the console.
+Either way the resident:
+- masks interrupts and moves to a stack of its own at 0x8c800000: a game's stack may lie where the loader's copy goes
+- quiets the hardware, which a program that is ended has not shut down: it masks every Holly interrupt, turns the G2, Maple and PVR DMA channels off, holds the AICA's CPU in reset with every channel keyed off, and resets the PVR
+- if the save area or the boot part no longer checksums as at the start, reads both back from the host
+- sends PROGEXIT (DC22) with the return code
+- if both checksum now, copies the loader back and jumps to its entry, which restarts the loader as when any program returns
+
+A game overwrites the save area and the boot part: both lie at the top of memory, which a game takes for itself. So at the start, once the network is up, the resident writes both to the file `gd-resident.save` on the host, through the loader's file syscalls, and it removes the file as it ends. The file lands where kos-tool opens a relative path: its working directory, unless a path mapping is set. It is 47 KB, and a run that is killed or restarted leaves it behind.
+
+So a game's run can end without a restart of the console:
+
+```sh
+kos-tool -t 10.0.0.183 -a 0x8c010000 -x 1ST_READ.BIN -i game.gdi &
+...
+kill %1        # SIGTERM: the game ends in its next disc read
+wait %1        # kos-tool prints "Program returned 0" and exits; the loader is back
+```
+
+The game must read the disc after the signal. One that streams its music does so within a second or two; one that sits in a menu without sound may not read at all. If kos-tool has not exited after some seconds, signal it again and restart the console as before.
 
 ### Resident header
 
@@ -128,7 +144,7 @@ With a `.gdi` and `-x`, kos-tool uploads the program, then starts it under the r
 ## Testing
 
 1. Host tests of the image layer (done).
-2. A raw test program run under the resident, `client/examples/gd-resident-test`, with the disc `make_gdi` writes for it (three tracks: data, audio, and data from LBA 45000). Like Shinobi, it calls the GD vector: INIT, drive status, version, both TOC areas, PIO and DMA reads (DMA into dirty cache lines, and unaligned), reads past the disc and of the audio track, the caller's FPSCR and FPU registers, and the refusals. It compares every byte, reports through the resident's `write`, and returns the number of failures, so the loader comes back. It passed every check on the console on 2026-12-09 (34 passed, 0 failed):
+2. A raw test program run under the resident, `client/examples/gd-resident-test`, with the disc `make_gdi` writes for it (three tracks: data, audio, and data from LBA 45000). Like Shinobi, it calls the GD vector: INIT, drive status, version, both TOC areas, PIO and DMA reads (DMA into dirty cache lines, and unaligned), reads past the disc and of the audio track, the caller's FPSCR and FPU registers, and the refusals. It compares every byte and reports through the resident's `write`. Then it ends as a game ends: it writes over the top of memory, where the boot part and the loader's saved image lie, and reads the disc for some 20 seconds. Left alone it returns the number of failures, and the resident reads both back from the host to give the loader back. A SIGTERM to kos-tool during those reads ends it from inside a read instead. On 2026-12-14 both ways gave the loader back on the console, and so did SA1's port (AICAflow build), ended by SIGTERM 45 s and 326 s into its attract loop, with no restart between the runs. It passed every check on the console on 2026-12-09 (34 passed, 0 failed):
 
    ```sh
    make -C client/dreamcast resident examples && make -C host

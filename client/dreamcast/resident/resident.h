@@ -25,8 +25,11 @@ void gdr_restore(void) __attribute__((noreturn));
 
 /* resident.c: take over from the boot part and start the program. */
 void gdr_main(const gdr_link_t *link) __attribute__((noreturn));
-/* End the program: tell the host, and give the loader back if it can. */
+/* End the program: tell the host, and give the loader back if it can.
+ * vector.S masks interrupts and moves to the exit stack, then runs
+ * gdr_exit_c there. */
 void gdr_exit(int code) __attribute__((noreturn));
+void gdr_exit_c(int code) __attribute__((noreturn));
 /* Ask the host for bytes at FAD fad, or for an area's TOC (DC19, DC24).
  * Both return the host's result: 0, or -1. */
 int gdr_host_read(uint32_t fad, void *dest, uint32_t bytes);
@@ -40,6 +43,8 @@ void gdr_trace(const char *what, uint32_t a, uint32_t b, uint32_t c);
 /* vector.S */
 int gdr_gd_vector(void);
 void gdr_returned(void);
+/* Drop the operand cache lines of [start, end) without writing them back. */
+void gdr_cache_drop(uint32_t start, uint32_t end);
 
 /* gd.c: the GD-ROM BIOS functions, by R7. */
 int gd_req_cmd(int cmd, int *param);
